@@ -1,0 +1,190 @@
+# Instructions
+
+- Following Playwright test failed.
+- Explain why, be concise, respect Playwright best practices.
+- Provide a snippet of code with the fix, if possible.
+
+# Test info
+
+- Name: config.spec.ts >> ADM-12 — Paramètres (super_admin) >> accès refusé pour un rôle non-super_admin
+- Location: e2e/config.spec.ts:32:3
+
+# Error details
+
+```
+Error: expect(locator).toBeVisible() failed
+
+Locator: getByText(/accès réservé|super administrateur/i)
+Expected: visible
+Timeout: 5000ms
+Error: element(s) not found
+
+Call log:
+  - Expect "toBeVisible" with timeout 5000ms
+  - waiting for getByText(/accès réservé|super administrateur/i)
+
+```
+
+# Page snapshot
+
+```yaml
+- generic [ref=e2]:
+  - generic [ref=e4]:
+    - img [ref=e6]
+    - heading "Vérification 2FA" [level=2] [ref=e9]
+    - paragraph [ref=e10]: Entrez le code à 6 chiffres de votre application TOTP
+    - textbox "000000" [ref=e11]
+    - button "Valider" [disabled]
+  - region "Notifications alt+T"
+```
+
+# Test source
+
+```ts
+  1   | /**
+  2   |  * ADM-12  Configuration (super_admin seulement) :
+  3   |  *         - Tarification §2.7 avec aperçu temps réel
+  4   |  *         - Config IA (poids de dispatch somme à 1, seuils fraude)
+  5   |  *         - Historique snapshots + restauration double-confirmation "CONFIRMER"
+  6   |  *         - Accès refusé pour les rôles inférieurs
+  7   |  */
+  8   | 
+  9   | import { test, expect } from '@playwright/test'
+  10  | import { injectAuthState, mockRoute, FIXTURES } from './helpers/api-mock'
+  11  | 
+  12  | const snapshot = {
+  13  |   id: 'snap-001', type: 'pricing' as const,
+  14  |   savedAt: '2024-01-10T14:00:00Z', savedBy: 'Amadou Diallo',
+  15  |   note: 'Ajustement tarifaire saison sèche',
+  16  |   data: FIXTURES.pricingConfig,
+  17  | }
+  18  | 
+  19  | test.describe('ADM-12 — Paramètres (super_admin)', () => {
+  20  |   test.beforeEach(async ({ page }) => {
+  21  |     await injectAuthState(page) // super_admin by default
+  22  |     await mockRoute(page, 'GET', '/settings/pricing',  FIXTURES.pricingConfig)
+  23  |     await mockRoute(page, 'GET', '/settings/ai',        FIXTURES.aiConfig)
+  24  |     await mockRoute(page, 'GET', '/settings/history',  [snapshot])
+  25  |     await mockRoute(page, 'PUT', '/settings/pricing',   FIXTURES.pricingConfig)
+  26  |     await mockRoute(page, 'PUT', '/settings/ai',        FIXTURES.aiConfig)
+  27  |     await mockRoute(page, 'POST', `/settings/restore/${snapshot.id}`, { success: true })
+  28  |   })
+  29  | 
+  30  |   // ── Accès ──────────────────────────────────────────────────────────────────
+  31  | 
+  32  |   test('accès refusé pour un rôle non-super_admin', async ({ page }) => {
+  33  |     // Inject a support_agent session
+  34  |     await page.addInitScript(() => {
+  35  |       const state = {
+  36  |         state: {
+  37  |           user: { id: 'u2', name: 'Test', email: 'test@y.sn', role: 'support_agent', twoFactorEnabled: true },
+  38  |           isAuthenticated: true, needsTotpSetup: false,
+  39  |         },
+  40  |         version: 0,
+  41  |       }
+  42  |       localStorage.setItem('yobbul-admin-auth', JSON.stringify(state))
+  43  |     })
+  44  |     await page.goto('/settings')
+> 45  |     await expect(page.getByText(/accès réservé|super administrateur/i)).toBeVisible()
+      |                                                                         ^ Error: expect(locator).toBeVisible() failed
+  46  |     await expect(page.getByRole('button', { name: /tarification/i })).not.toBeVisible()
+  47  |   })
+  48  | 
+  49  |   // ── Tarification ───────────────────────────────────────────────────────────
+  50  | 
+  51  |   test('onglet Tarification : charge les valeurs depuis l\'API', async ({ page }) => {
+  52  |     await page.goto('/settings')
+  53  | 
+  54  |     // baseFare = 500 — label and input are siblings in a flex row
+  55  |     const baseFareRow = page.locator('.flex.items-center.gap-4').filter({ hasText: /tarif de base/i }).first()
+  56  |     const baseFareInput = baseFareRow.locator('input[type="number"]')
+  57  |     await expect(baseFareInput).toHaveValue('500')
+  58  |   })
+  59  | 
+  60  |   test('aperçu temps réel : slider distance met à jour le tarif calculé', async ({ page }) => {
+  61  |     await page.goto('/settings')
+  62  | 
+  63  |     // Get initial preview value
+  64  |     const preview = page.getByText(/tarif client/i).locator('..').getByText(/FCFA/).first()
+  65  |     const before  = await preview.textContent()
+  66  | 
+  67  |     // Move distance slider
+  68  |     const slider = page.getByLabel(/distance.*km/i).or(page.locator('input[type="range"]').first())
+  69  |     await slider.evaluate((el: HTMLInputElement) => {
+  70  |       el.value = '15'
+  71  |       el.dispatchEvent(new Event('input', { bubbles: true }))
+  72  |     })
+  73  | 
+  74  |     const after = await preview.textContent()
+  75  |     expect(after).not.toBe(before)
+  76  |   })
+  77  | 
+  78  |   test('aperçu temps réel : heure de pointe active le multiplicateur surge', async ({ page }) => {
+  79  |     await page.goto('/settings')
+  80  | 
+  81  |     // Set hour slider to 8 (inside peak 07:30-09:00)
+  82  |     const hourSlider = page.locator('input[type="range"]').nth(1)
+  83  |     await hourSlider.evaluate((el: HTMLInputElement) => {
+  84  |       el.value = '8'
+  85  |       el.dispatchEvent(new Event('input', { bubbles: true }))
+  86  |     })
+  87  | 
+  88  |     await expect(page.getByText(/heure de pointe/i)).toBeVisible()
+  89  |     await expect(page.getByText(/x1[.,]5/)).toBeVisible()
+  90  |   })
+  91  | 
+  92  |   test('ajout d\'une heure de pointe → élément supplémentaire dans la liste', async ({ page }) => {
+  93  |     await page.goto('/settings')
+  94  | 
+  95  |     const addButton = page.getByRole('button', { name: /ajouter/i }).filter({ hasText: /ajouter/ })
+  96  |     const before = await page.locator('input[type="time"]').count()
+  97  |     await addButton.click()
+  98  |     const after = await page.locator('input[type="time"]').count()
+  99  |     expect(after).toBeGreaterThan(before)
+  100 |   })
+  101 | 
+  102 |   test('enregistrement tarification : dialogue "CONFIRMER" requis', async ({ page }) => {
+  103 |     let putCalled = false
+  104 |     await page.route('**/api/v1/admin/settings/pricing', (route) => {
+  105 |       if (route.request().method() === 'PUT') {
+  106 |         putCalled = true
+  107 |         route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(FIXTURES.pricingConfig) })
+  108 |       } else route.continue()
+  109 |     })
+  110 | 
+  111 |     await page.goto('/settings')
+  112 |     await page.getByRole('button', { name: /enregistrer la tarification/i }).click()
+  113 | 
+  114 |     // Dialog with CONFIRMER prompt
+  115 |     await expect(page.getByText(/CONFIRMER/)).toBeVisible()
+  116 | 
+  117 |     // Wrong input → button stays disabled
+  118 |     const submitButton = page.getByRole('button', { name: /enregistrer/i }).last()
+  119 |     await page.getByPlaceholder('CONFIRMER').fill('CONFIRM')
+  120 |     await expect(submitButton).toBeDisabled()
+  121 | 
+  122 |     // Correct input
+  123 |     await page.getByPlaceholder('CONFIRMER').fill('CONFIRMER')
+  124 |     await expect(submitButton).toBeEnabled()
+  125 |     await submitButton.click()
+  126 | 
+  127 |     await expect(() => expect(putCalled).toBe(true)).toPass()
+  128 |     await expect(page.getByText(/enregistré/i)).toBeVisible()
+  129 |   })
+  130 | 
+  131 |   // ── Config IA ──────────────────────────────────────────────────────────────
+  132 | 
+  133 |   test('onglet IA : avertissement si somme poids != 1.00', async ({ page }) => {
+  134 |     await page.goto('/settings')
+  135 |     await page.getByRole('button', { name: /configuration ia/i }).click()
+  136 | 
+  137 |     // Verify initial state: weights sum to 1.00 → no warning
+  138 |     await expect(page.getByText(/la somme des poids/i)).not.toBeVisible()
+  139 | 
+  140 |     // Move rating slider to 0.5 (total would exceed 1)
+  141 |     // Find the first weight slider
+  142 |     const weightSlider = page.locator('input[type="range"]').first()
+  143 |     await weightSlider.evaluate((el: HTMLInputElement) => {
+  144 |       el.value = '0.5'
+  145 |       el.dispatchEvent(new Event('input', { bubbles: true }))
+```
